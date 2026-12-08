@@ -536,7 +536,7 @@ En entorno `local` existe la ruta `/test-all-mails`, que envía todas las planti
 
 ## Equipo
 
-Proyecto desarrollado para **La Feria del Software** por:
+Proyecto de grado del Tecnólogo en Análisis y Desarrollo de Software (SENA), presentado en **La Feria del Software**.
 
-- DanielRN-SOFT
-- Mateo Hoyos
+- **Daniel Ramírez Navarro** — [@Daniel-RN24](https://github.com/Daniel-RN24)
+- **Mateo Hoyos Hernández** — [@plapers2](https://github.com/plapers2)
