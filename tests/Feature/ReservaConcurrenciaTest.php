@@ -2,14 +2,21 @@
 
 namespace Tests\Feature;
 
-use Tests\TestCase;
-use App\Models\User;
 use App\Models\Company;
 use App\Models\Service;
-use App\Models\Customer;
-use App\Models\Appointment;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\Test;
+use Spatie\Permission\Models\Role;
+use Tests\TestCase;
 
+/**
+ * Reservas en un mismo horario: BookingController@store (POST /booking/store).
+ *
+ * El método crea las citas dentro de una transacción con lockForUpdate() y
+ * rechaza cualquier cita que se cruce con otra del mismo profesional.
+ */
 class ReservaConcurrenciaTest extends TestCase
 {
     use RefreshDatabase;
@@ -19,35 +26,20 @@ class ReservaConcurrenciaTest extends TestCase
     private User $cliente2;
     private Company $empresa;
     private Service $servicio;
+    private string $fecha;
 
     protected function setUp(): void
     {
         parent::setUp();
-        app()[\Spatie\Permission\PermissionRegistrar::class]->forgetCachedPermissions();
 
-        $tipoId = \DB::table('type_companies')->insertGetId([
+        $tipoId = DB::table('type_companies')->insertGetId([
             'name'       => 'Tipo de prueba',
             'logo'       => 'test.png',
             'created_at' => now(),
             'updated_at' => now(),
         ]);
 
-        $this->empresa = Company::factory()->create([
-            'type_company_id' => $tipoId,
-        ]);
-
-        // Profesional vinculado a la empresa
-        $this->profesional = User::factory()->create();
-        $this->empresa->users()->attach($this->profesional->id);
-
-        // Horario del profesional
-        \DB::table('professional_availabilities')->insert([
-            ['user_id' => $this->profesional->id, 'day_of_week' => 'Monday',    'start_time' => '08:00:00', 'end_time' => '18:00:00', 'created_at' => now(), 'updated_at' => now()],
-            ['user_id' => $this->profesional->id, 'day_of_week' => 'Tuesday',   'start_time' => '08:00:00', 'end_time' => '18:00:00', 'created_at' => now(), 'updated_at' => now()],
-            ['user_id' => $this->profesional->id, 'day_of_week' => 'Wednesday', 'start_time' => '08:00:00', 'end_time' => '18:00:00', 'created_at' => now(), 'updated_at' => now()],
-            ['user_id' => $this->profesional->id, 'day_of_week' => 'Thursday',  'start_time' => '08:00:00', 'end_time' => '18:00:00', 'created_at' => now(), 'updated_at' => now()],
-            ['user_id' => $this->profesional->id, 'day_of_week' => 'Friday',    'start_time' => '08:00:00', 'end_time' => '18:00:00', 'created_at' => now(), 'updated_at' => now()],
-        ]);
+        $this->empresa = Company::factory()->create(['type_company_id' => $tipoId]);
 
         // Servicio de 60 minutos
         $this->servicio = Service::factory()->create([
@@ -55,86 +47,77 @@ class ReservaConcurrenciaTest extends TestCase
             'duration'   => 60,
         ]);
 
+        // Profesional de la empresa que atiende el servicio
+        $this->profesional = User::factory()->create();
+        $this->empresa->users()->attach($this->profesional->id);
+        $this->profesional->services()->attach($this->servicio->id);
+
         // Dos clientes distintos
-        $this->cliente1 = User::factory()->create(['phone' => '3007654321']);
-        $this->cliente2 = User::factory()->create(['phone' => '3009876543']);
-        $rolCliente = \Spatie\Permission\Models\Role::firstOrCreate(['name' => 'cliente', 'guard_name' => 'web']);
+        Role::create(['name' => 'cliente']);
+        $this->cliente1 = User::factory()->create();
+        $this->cliente2 = User::factory()->create();
+        $this->cliente1->assignRole('cliente');
+        $this->cliente2->assignRole('cliente');
 
-        $this->cliente1->assignRole($rolCliente);
-        $this->cliente2->assignRole($rolCliente);
+        // Lunes de la próxima semana: siempre en el futuro
+        $this->fecha = now()->addWeek()->startOfWeek()->toDateString();
     }
 
-    #[\PHPUnit\Framework\Attributes\Test]
-    public function solo_una_reserva_gana_cuando_dos_usuarios_reservan_el_mismo_slot()
+    private function reservar(User $cliente, string $hora)
     {
-        $payload = [
-            'company_id' => $this->empresa->id,
-            'fecha'      => '2026-05-04', // lunes futuro
-            'hora'       => '10:00',
-            'user_id'    => $this->profesional->id,
-            'services'   => [$this->servicio->id],
-        ];
+        return $this->actingAs($cliente)->post(route('appointments.store'), [
+            'company_id'   => $this->empresa->id,
+            'fecha'        => $this->fecha,
+            'asignaciones' => [[
+                'service_id'  => $this->servicio->id,
+                'user_id'     => $this->profesional->id,
+                'hora_inicio' => $hora,
+            ]],
+        ]);
+    }
 
-        // Simular dos requests casi simultáneos
-        $respuesta1 = $this->actingAs($this->cliente1)->post(route('appointments.store'), $payload);
-        $respuesta2 = $this->actingAs($this->cliente2)->post(route('appointments.store'), $payload);
+    #[Test]
+    public function solo_una_reserva_gana_cuando_dos_clientes_reservan_el_mismo_horario(): void
+    {
+        // Los mensajes flash se verifican después de cada petición: la sesión es compartida.
+        $this->reservar($this->cliente1, '10:00')
+            ->assertRedirect(route('appointment.index'))
+            ->assertSessionHas('success');
 
-        // Solo debe existir UNA cita en la BD
+        $this->reservar($this->cliente2, '10:00')
+            ->assertSessionHas('error', 'Un horario fue reservado mientras confirmabas. Por favor selecciona otro.');
+
         $this->assertDatabaseCount('appointments', 1);
-
-        // Una tuvo éxito y la otra recibió error
-        $exitosas  = collect([$respuesta1, $respuesta2])->filter(fn($r) => $r->isRedirect(route('appointment.index')))->count();
-        $fallidas  = collect([$respuesta1, $respuesta2])->filter(fn($r) => $r->isRedirect() && $r->headers->get('Location') !== route('appointment.index'))->count();
-
-        $this->assertEquals(1, $exitosas);
-        $this->assertEquals(1, $fallidas);
     }
 
-    #[\PHPUnit\Framework\Attributes\Test]
-    public function dos_reservas_en_slots_distintos_ambas_se_guardan()
+    #[Test]
+    public function dos_reservas_en_horarios_distintos_se_guardan(): void
     {
-        $this->actingAs($this->cliente1)->post(route('appointments.store'), [
-            'company_id' => $this->empresa->id,
-            'fecha'      => '2026-05-04',
-            'hora'       => '10:00',
-            'user_id'    => $this->profesional->id,
-            'services'   => [$this->servicio->id],
-        ]);
+        $this->reservar($this->cliente1, '10:00')->assertSessionHas('success');
+        $this->reservar($this->cliente2, '12:00')->assertSessionHas('success');
 
-        $this->actingAs($this->cliente2)->post(route('appointments.store'), [
-            'company_id' => $this->empresa->id,
-            'fecha'      => '2026-05-04',
-            'hora'       => '12:00', // slot diferente
-            'user_id'    => $this->profesional->id,
-            'services'   => [$this->servicio->id],
-        ]);
-
-        // Ambas deben guardarse
         $this->assertDatabaseCount('appointments', 2);
     }
 
-    #[\PHPUnit\Framework\Attributes\Test]
-    public function reserva_solapada_parcialmente_tambien_es_rechazada()
+    #[Test]
+    public function una_reserva_que_se_cruza_parcialmente_tambien_se_rechaza(): void
     {
         // Primera cita: 10:00 - 11:00
-        $this->actingAs($this->cliente1)->post(route('appointments.store'), [
-            'company_id' => $this->empresa->id,
-            'fecha'      => '2026-05-04',
-            'hora'       => '10:00',
-            'user_id'    => $this->profesional->id,
-            'services'   => [$this->servicio->id],
-        ]);
+        $this->reservar($this->cliente1, '10:00')->assertSessionHas('success');
 
-        // Segunda cita: 10:30 - 11:30 (solapa con la primera)
-        $respuesta = $this->actingAs($this->cliente2)->post(route('appointments.store'), [
-            'company_id' => $this->empresa->id,
-            'fecha'      => '2026-05-04',
-            'hora'       => '10:30',
-            'user_id'    => $this->profesional->id,
-            'services'   => [$this->servicio->id],
-        ]);
+        // Segunda cita: 10:30 - 11:30, se cruza con la primera
+        $this->reservar($this->cliente2, '10:30')->assertSessionHas('error');
 
         $this->assertDatabaseCount('appointments', 1);
-        $respuesta->assertSessionHas('error');
+    }
+
+    #[Test]
+    public function no_se_puede_reservar_en_un_horario_que_ya_paso(): void
+    {
+        $this->fecha = now()->subDay()->toDateString();
+
+        $this->reservar($this->cliente1, '10:00')->assertSessionHas('error');
+
+        $this->assertDatabaseCount('appointments', 0);
     }
 }
