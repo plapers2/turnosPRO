@@ -172,22 +172,27 @@ Route::get('/invitations/{token}/accept', [InvitationController::class, 'accept'
 // Registro libre (sin invitación)
 Route::get('/register', [RegisteredUserController::class, 'create'])->middleware('guest')->name('register');
 
-// Prueba todos los emails de una vez
-Route::get('/test-all-mails', function () {
-    $appointment = \App\Models\Appointment::with(['customer', 'user', 'company', 'services'])->latest()->first();
-    $admin = \App\Models\User::role('admin')->first();
-    $company = $appointment->company;
+// Prueba todos los emails de una vez (solo en desarrollo, para admin o master)
+if (app()->environment('local')) {
+    Route::get('/test-all-mails', function () {
+        $appointment = \App\Models\Appointment::with(['customer', 'user', 'company', 'services'])->latest()->first();
+        $admin = \App\Models\User::role('admin')->first();
 
-    \Mail::to('test@test.com')->send(new \App\Mail\AppointmentConfirmationMail($appointment));
-    \Mail::to('test@test.com')->send(new \App\Mail\AppointmentCancelledAdminMail($appointment));
-    \Mail::to('test@test.com')->send(new \App\Mail\AppointmentCancelledByEmployeeMail($appointment));
-    \Mail::to('test@test.com')->send(new \App\Mail\AppointmentCompletedMail($appointment));
-    \Mail::to('test@test.com')->send(new \App\Mail\AppointmentReminderMail($appointment, '24h'));
-    \Mail::to('test@test.com')->send(new \App\Mail\AppointmentReminderMail($appointment, '1h'));
-    \Mail::to('test@test.com')->send(new \App\Mail\AdminCredentialsMail($admin, null, 'TempPass123'));
-    \Mail::to('test@test.com')->send(new \App\Mail\AdminCompanyAssignedMail($admin, $company));
+        abort_if(!$appointment || !$admin, 404, 'Se necesita al menos una cita y un administrador para probar los correos.');
 
-    return 'Todos los emails enviados — revisa Mailtrap';
-});
+        $company = $appointment->company;
+
+        \Mail::to('test@test.com')->send(new \App\Mail\AppointmentConfirmationMail($appointment));
+        \Mail::to('test@test.com')->send(new \App\Mail\AppointmentCancelledAdminMail($appointment));
+        \Mail::to('test@test.com')->send(new \App\Mail\AppointmentCancelledByEmployeeMail($appointment));
+        \Mail::to('test@test.com')->send(new \App\Mail\AppointmentCompletedMail($appointment));
+        \Mail::to('test@test.com')->send(new \App\Mail\AppointmentReminderMail($appointment, '24h'));
+        \Mail::to('test@test.com')->send(new \App\Mail\AppointmentReminderMail($appointment, '1h'));
+        \Mail::to('test@test.com')->send(new \App\Mail\AdminCredentialsMail($admin, null, 'TempPass123'));
+        \Mail::to('test@test.com')->send(new \App\Mail\AdminCompanyAssignedMail($admin, $company));
+
+        return 'Todos los emails enviados — revisa Mailtrap';
+    })->middleware(['auth', 'role:admin|master']);
+}
 
 require __DIR__ . '/auth.php';
