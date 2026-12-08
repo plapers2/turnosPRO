@@ -7,6 +7,7 @@ use App\Models\User;
 use Illuminate\Auth\Events\PasswordReset;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
@@ -29,9 +30,13 @@ class NewPasswordController extends Controller
         // para no dejar que el usuario llene la contraseña con un enlace muerto.
         $record = DB::table('password_reset_tokens')->where('email', $email)->first();
 
+        // Con Carbon 3, now()->diffInSeconds($pasado) es negativo, así que se compara
+        // la fecha de vencimiento directamente.
         $expirado = !$record
             || !Hash::check($token, $record->token)
-            || now()->diffInSeconds($record->created_at) > config('auth.passwords.users.expire', 60) * 60;
+            || Carbon::parse($record->created_at)
+                ->addMinutes(config('auth.passwords.users.expire', 60))
+                ->isPast();
 
         if ($expirado) {
             return view('auth.reset-link-invalid', [
